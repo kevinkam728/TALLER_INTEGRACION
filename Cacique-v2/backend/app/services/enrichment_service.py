@@ -40,12 +40,12 @@ class EnrichmentService:
         try:
             partido = await repos["partido"].get_with_details(id_partido)
             if not partido:
-                raise NotFoundError("Partido", id_partido)
+                raise NotFoundError("Partido", id_partido)  # noqa: TRY301
 
             # Obtener el slug de la competición para llamar a ESPN correctamente.
             comp = await repos["comp"].get(partido.id_competicion)
             if not comp:
-                raise NotFoundError("Competición", partido.id_competicion)
+                raise NotFoundError("Competición", partido.id_competicion)  # noqa: TRY301
             slug = comp.espn_slug
 
             # Verificar caché inteligente (finalizado completo o incompleto con cooldown/tope)
@@ -69,7 +69,9 @@ class EnrichmentService:
                 raise ExternalAPIError("ESPN", str(exc)) from exc
 
             if not isinstance(summary_raw, dict):
-                raise EnrichmentError("Respuesta inválida de ESPN (se esperaba un objeto JSON)")
+                raise EnrichmentError(  # noqa: TRY003, TRY301
+                    "Respuesta inválida de ESPN (se esperaba un objeto JSON)"
+                )
 
             # Validar siempre el crudo de ESPN en el DTO tipado (nunca pasar dict crudo)
             try:
@@ -78,14 +80,30 @@ class EnrichmentService:
                 raise ExternalAPIError("ESPN", f"respuesta inválida: {exc}") from exc
 
             # Mapear equipos para resolver IDs internos (claves str consistentes con JSONB)
+            # y también el lado (local/visitante) + nombres para clasificar eventos.
             equipo_map: dict[str, int] = {}
+            equipo_lados: dict[str, str] = {}
+            nombres_equipos: dict[str, str] = {}
             for juega in partido.juega or []:
                 equipo = getattr(juega, "equipo", None)
-                if equipo is not None and equipo.espn_id is not None:
-                    equipo_map[str(equipo.espn_id)] = juega.id_equipo
+                if equipo is None:
+                    continue
+                if equipo.espn_id is not None:
+                    espn_id = str(equipo.espn_id)
+                    equipo_map[espn_id] = juega.id_equipo
+                    if juega.tipo in ("local", "visitante"):
+                        equipo_lados[espn_id] = juega.tipo
+                if getattr(equipo, "nombre", None) and juega.tipo in ("local", "visitante"):
+                    nombres_equipos[str(equipo.nombre)] = juega.tipo
 
             # Mapear summary
-            summary_data = map_summary(summary_dto, id_partido, equipo_map)
+            summary_data = map_summary(
+                summary_dto,
+                id_partido,
+                equipo_map,
+                equipo_lados=equipo_lados,
+                nombres_equipos=nombres_equipos,
+            )
 
             # H2H desde ESPN seasonseries (head-to-head entre ambos equipos)
             h2h_data = map_h2h(summary_dto)
@@ -140,7 +158,7 @@ class EnrichmentService:
             )
             await session.commit()
 
-            return {
+            return {  # noqa: TRY300 - retorno normal tras auditoría
                 "cached": False,
                 "eventos_nuevos": eventos_guardados,
                 "eventos_nuevos_con_detalle": eventos_nuevos,
@@ -162,6 +180,6 @@ class EnrichmentService:
                 f"Partido {id_partido}: {str(e)}",
             )
             await session.commit()
-            raise
+            raise  # noqa: TRY300
         finally:
             await session.close()

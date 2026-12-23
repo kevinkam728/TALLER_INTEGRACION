@@ -1,4 +1,5 @@
 import re
+import unicodedata
 from datetime import datetime
 from typing import Any
 
@@ -215,11 +216,15 @@ ESPN_LEAGUE_LOGO_CDN: dict[str, str | None] = {
     "fra.1": "https://a.espncdn.com/i/leaguelogos/soccer/500/9.png",  # Ligue 1
     "arg.1": "https://a.espncdn.com/i/leaguelogos/soccer/500/1.png",  # Liga Profesional Argentina
     "bra.1": "https://a.espncdn.com/i/leaguelogos/soccer/500/85.png",  # Brasileirão Serie A
-    "uefa.champions": "https://a.espncdn.com/i/leaguelogos/soccer/500/2.png",  # UEFA Champions League
-    "uefa.europa": "https://a.espncdn.com/i/leaguelogos/soccer/500/2310.png",  # UEFA Europa League
+    # UEFA Champions League
+    "uefa.champions": "https://a.espncdn.com/i/leaguelogos/soccer/500/2.png",
+    # UEFA Europa League
+    "uefa.europa": "https://a.espncdn.com/i/leaguelogos/soccer/500/2310.png",
     "uefa.europa.conf": None,  # Conferencia: logo vía fetch_league_metadata
-    "conmebol.libertadores": "https://a.espncdn.com/i/leaguelogos/soccer/500/13.png",  # Copa Libertadores
-    "conmebol.sudamericana": "https://a.espncdn.com/i/leaguelogos/soccer/500/493.png",  # Copa Sudamericana
+    # Copa Libertadores
+    "conmebol.libertadores": "https://a.espncdn.com/i/leaguelogos/soccer/500/13.png",
+    # Copa Sudamericana
+    "conmebol.sudamericana": "https://a.espncdn.com/i/leaguelogos/soccer/500/493.png",
     # arg.copa: None -> se toma directamente el logos[0].href de fetch_league_metadata("arg.copa")
     "arg.copa": None,
 }
@@ -363,7 +368,7 @@ def normalize_status(espn_status: dict[str, Any] | str) -> str:
     return STATUS_MAP.get(fallback, "programado")
 
 
-def normalize_minute(
+def normalize_minute(  # noqa: PLR0911 - múltiples formatos de reloj ESPN
     espn_clock: dict[str, Any] | None, status_state: str | None = None
 ) -> int | None:
     """Normaliza minuto de juego de ESPN a entero (minutos)."""
@@ -382,7 +387,7 @@ def normalize_minute(
     if display_value.isdigit():
         seconds = int(display_value)
         # Si es un valor grande (> 600), probablemente son segundos
-        if seconds > 600:
+        if seconds > 600:  # noqa: PLR2004 - umbral segundos vs minutos
             return seconds // 60
         # Valores pequeños (30, 45, 67) probablemente ya son minutos
         return seconds
@@ -397,8 +402,6 @@ def normalize_minute(
 
 def generate_event_key(minuto: int, tipo: str, origen: str, jugador: str | None) -> str:
     """Genera clave determinista para evento."""
-    import unicodedata
-
     if jugador:
         # Normalizar unicode (quitar acentos)
         jugador_norm = (
@@ -820,47 +823,211 @@ def map_juega(
     return result
 
 
+def _normalizar_texto_evento(value: Any) -> str:
+    """Normaliza texto (minúsculas, sin acentos, espacios simples) para matching."""
+    texto = (
+        unicodedata.normalize("NFKD", str(value or ""))
+        .encode("ascii", "ignore")
+        .decode("ascii")
+    )
+    return re.sub(r"\s+", " ", texto.lower()).strip()
+
+
+def _extraer_type_text(raw_type: Any) -> str:
+    """Extrae texto de tipo ESPN tolerando dict, str o None."""
+    if isinstance(raw_type, dict):
+        return str(
+            raw_type.get("text")
+            or raw_type.get("type")
+            or raw_type.get("name")
+            or raw_type.get("description")
+            or ""
+        )
+    return str(raw_type or "")
+
+
+def _clasificar_tipo_evento(texto: str) -> str:  # noqa: PLR0911, PLR0912 - variantes ESPN
+    """Clasifica un texto de tipo/descripción ESPN a tipo de dominio."""
+    t = _normalizar_texto_evento(texto).replace("_", " ")
+    if not t:
+        return "otro"
+    if "own goal" in t or "en contra" in t:
+        return "en_contra"
+    if (
+        "penalty - missed" in t
+        or "penalty missed" in t
+        or "missed penalty" in t
+        or "penal fallado" in t
+        or "penalti fallado" in t
+    ):
+        return "penal_fallado"
+    if (
+        "second yellow" in t
+        or "yellow red" in t
+        or "yellow-red" in t
+        or "doble amarilla" in t
+        or "segunda amarilla" in t
+    ):
+        return "doble_amarilla"
+    if "yellow card" in t or "tarjeta amarilla" in t or t == "amarilla":
+        return "tarjeta_amarilla"
+    if "red card" in t or "tarjeta roja" in t or t == "roja":
+        return "tarjeta_roja"
+    if "substitution" in t or "sustitucion" in t or "cambio" in t:
+        return "cambio"
+    if t == "var" or " var" in t or "var " in t or "video assistant" in t:
+        return "var"
+    if "kickoff" in t or "kick off" in t or "inicio" in t or "start of match" in t:
+        return "inicio"
+    if (
+        "halftime" in t
+        or "half time" in t
+        or "half-time" in t
+        or "entretiempo" in t
+        or "medio tiempo" in t
+        or "end of first half" in t
+    ):
+        return "entretiempo"
+    if (
+        "full time" in t
+        or "full-time" in t
+        or "fulltime" in t
+        or "final del partido" in t
+        or "end of match" in t
+        or "match end" in t
+        or "final whistle" in t
+        or t == "final"
+    ):
+        return "final"
+    if "penalty" in t or "penal" in t:
+        return "penal"
+    if "goal" in t or "gol" in t:
+        return "gol"
+    return "otro"
+
+
+def _resolver_tipo_evento(type_text: str, descripcion: str) -> str:
+    """Prioriza type.text de ESPN y cae a la descripción si no reconoce el tipo."""
+    tipo = _clasificar_tipo_evento(type_text)
+    if tipo != "otro":
+        return tipo
+    return _clasificar_tipo_evento(descripcion)
+
+
+TIPOS_EVENTO_NEUTRALES = frozenset({"inicio", "entretiempo", "final"})
+
+
+def _buscar_lado_en_mapa(
+    equipo_lados: dict[Any, str] | None, raw_team_id: Any
+) -> str | None:
+    """Resuelve local/visitante desde un mapa de ids ESPN o dominio."""
+    if not equipo_lados or raw_team_id is None:
+        return None
+    candidatos: list[Any] = [raw_team_id, str(raw_team_id)]
+    if isinstance(raw_team_id, str) and raw_team_id.strip().isdigit():
+        candidatos.append(int(raw_team_id.strip()))
+    for candidato in candidatos:
+        lado = equipo_lados.get(candidato)
+        if lado in ("local", "visitante"):
+            return lado
+    return None
+
+
+def _inferir_lado_por_texto(  # noqa: PLR0911 - casos paréntesis/mención/ambiguo
+    texto: str, nombres_equipos: dict[str, str] | None
+) -> str | None:
+    """Infiere local/visitante si el texto menciona inequívocamente a un equipo."""
+    if not texto or not nombres_equipos:
+        return None
+    texto_norm = _normalizar_texto_evento(texto)
+    if not texto_norm:
+        return None
+
+    nombres_norm: list[tuple[str, str]] = []
+    for nombre, lado in nombres_equipos.items():
+        nombre_norm = _normalizar_texto_evento(nombre)
+        if nombre_norm and lado in ("local", "visitante"):
+            nombres_norm.append((nombre_norm, lado))
+    if not nombres_norm:
+        return None
+
+    # Si viene entre paréntesis (formato ESPN "Jugador (Equipo) ..."), priorizar.
+    for contenido in re.findall(r"\(([^)]+)\)", texto_norm):
+        contenido_norm = _normalizar_texto_evento(contenido)
+        for nombre_norm, lado in nombres_norm:
+            if contenido_norm == nombre_norm:
+                return lado
+
+    menciona_local = any(
+        nombre_norm in texto_norm and lado == "local" for nombre_norm, lado in nombres_norm
+    )
+    menciona_visitante = any(
+        nombre_norm in texto_norm and lado == "visitante" for nombre_norm, lado in nombres_norm
+    )
+    if menciona_visitante and not menciona_local:
+        return "visitante"
+    if menciona_local and not menciona_visitante:
+        return "local"
+    return None
+
+
+def _resolver_origen_evento(
+    *,
+    texto: str,
+    raw_team_id: Any,
+    tipo: str,
+    equipo_lados: dict[Any, str] | None = None,
+    nombres_equipos: dict[str, str] | None = None,
+) -> str:
+    """Determina local/visitante/neutral para un evento ESPN."""
+    if tipo in TIPOS_EVENTO_NEUTRALES:
+        return "neutral"
+
+    lado = _buscar_lado_en_mapa(equipo_lados, raw_team_id) or _inferir_lado_por_texto(
+        texto, nombres_equipos
+    )
+    # Fallback histórico: ESPN suele omitir team en keyEvents.
+    return lado or "local"
+
+
 def map_events(
     raw_plays: dict[str, Any],
     partido_id: int,
     equipo_map: dict[str, int] | None = None,
+    equipo_lados: dict[Any, str] | None = None,
+    nombres_equipos: dict[str, str] | None = None,
 ) -> list[dict[str, Any]]:
     """Mapea eventos (jugadas) de ESPN a lista de dicts para BD."""
+    _ = equipo_map  # compatibilidad de firma; el lado se resuelve vía equipo_lados
     events = []
     items = raw_plays.get("items", []) if raw_plays else []
 
     for idx, play in enumerate(items, 1):
-        # Tipo de evento
-        type_text = play.get("type", {}).get("text", "").lower()
-        tipo_map = {
-            "goal": "gol",
-            "penalty": "penal",
-            "own goal": "en_contra",
-            "yellow card": "tarjeta_amarilla",
-            "red card": "tarjeta_roja",
-            "substitution": "cambio",
-            "var": "var",
-        }
-        tipo = tipo_map.get(type_text, "otro")
+        if not isinstance(play, dict):
+            continue
+        # Tipo de evento (tolera variantes ESPN como "Goal - Header", "Penalty - Scored")
+        type_text = _extraer_type_text(play.get("type"))
+        descripcion = str(play.get("text") or "")
+        tipo = _resolver_tipo_evento(type_text, descripcion)
 
         # Minuto
-        clock = play.get("clock", {})
+        clock = play.get("clock") if isinstance(play.get("clock"), dict) else {}
         minuto = normalize_minute(clock) or 0
 
-        # Descripción
-        descripcion = play.get("text", "")
-
-        # Origen (equipo): corregir usando equipo_map si está disponible
-        origen = "local"
-        if equipo_map and play.get("team", {}).get("id"):
-            ev_team_id = str(play.get("team", {}).get("id"))
-            if ev_team_id in equipo_map:
-                origen = "local"
+        team_obj = play.get("team") if isinstance(play.get("team"), dict) else {}
+        origen = _resolver_origen_evento(
+            texto=descripcion,
+            raw_team_id=team_obj.get("id"),
+            tipo=tipo,
+            equipo_lados=equipo_lados,
+            nombres_equipos=nombres_equipos,
+        )
 
         # Jugador para clave
         jugador = None
-        if play.get("athletes"):
-            jugador = play["athletes"][0].get("displayName")
+        athletes = play.get("athletes")
+        if isinstance(athletes, list) and athletes and isinstance(athletes[0], dict):
+            jugador = athletes[0].get("displayName")
 
         espn_event_key = generate_event_key(minuto, tipo, origen, jugador)
 
@@ -1083,7 +1250,13 @@ def _extract_key_event_player(ev: dict[str, Any]) -> str | None:
     return None
 
 
-def map_summary(raw: ESPNSummaryDTO, partido_id: int, equipo_map: dict[str, int]) -> dict[str, Any]:
+def map_summary(  # noqa: PLR0912 - ensambla eventos, stats y formaciones
+    raw: ESPNSummaryDTO,
+    partido_id: int,
+    equipo_map: dict[str, int],
+    equipo_lados: dict[Any, str] | None = None,
+    nombres_equipos: dict[str, str] | None = None,
+) -> dict[str, Any]:
     """Mapea summary ESPN (eventos, stats, formaciones) a dict para BD."""
     result: dict[str, Any] = {
         "eventos": [],
@@ -1099,9 +1272,20 @@ def map_summary(raw: ESPNSummaryDTO, partido_id: int, equipo_map: dict[str, int]
     events: list[dict[str, Any]] = []
 
     if raw.keyEvents and isinstance(raw.keyEvents, list):
-        events = _map_key_events(raw.keyEvents, partido_id)
+        events = _map_key_events(
+            raw.keyEvents,
+            partido_id,
+            equipo_lados=equipo_lados,
+            nombres_equipos=nombres_equipos,
+        )
     if not events and raw.plays:
-        events = map_events(raw.plays, partido_id, equipo_map)
+        events = map_events(
+            raw.plays,
+            partido_id,
+            equipo_map,
+            equipo_lados=equipo_lados,
+            nombres_equipos=nombres_equipos,
+        )
 
     result["eventos"] = events
 
@@ -1276,33 +1460,23 @@ def map_h2h(raw: ESPNSummaryDTO) -> list[dict[str, Any]]:  # noqa: PLR0912 - nor
     return h2h
 
 
-def _map_key_events(key_events: list[dict[str, Any]], partido_id: int) -> list[dict[str, Any]]:
+def _map_key_events(
+    key_events: list[dict[str, Any]],
+    partido_id: int,
+    equipo_lados: dict[Any, str] | None = None,
+    nombres_equipos: dict[str, str] | None = None,
+) -> list[dict[str, Any]]:
     """Mapea `keyEvents` de ESPN (lista) a eventos de dominio.
 
     Tolera eventos sin `text`, sin `team`, sin `participants`/`athletes` y
     con `clock.displayValue` vacío.
     """
     events: list[dict[str, Any]] = []
-    tipo_map = {
-        "kickoff": "inicio",
-        "goal": "gol",
-        "penalty": "penal",
-        "own goal": "en_contra",
-        "yellow card": "tarjeta_amarilla",
-        "red card": "tarjeta_roja",
-        "substitution": "cambio",
-        "var": "var",
-    }
 
     for idx, ev in enumerate(key_events, 1):
         if not isinstance(ev, dict):
             continue
-        type_obj = ev.get("type")
-        if isinstance(type_obj, dict):
-            type_text = str(type_obj.get("text") or type_obj.get("type") or "")
-        else:
-            type_text = str(type_obj or "")
-        tipo = tipo_map.get(type_text.lower(), "otro")
+        type_text = _extraer_type_text(ev.get("type"))
 
         clock = ev.get("clock") if isinstance(ev.get("clock"), dict) else {}
         clock_value = clock.get("value")
@@ -1316,10 +1490,17 @@ def _map_key_events(key_events: list[dict[str, Any]], partido_id: int) -> list[d
         else:
             minuto = normalize_minute({"displayValue": clock_display}) or 0
 
-        descripcion = ev.get("text") or ev.get("shortText") or type_text
+        descripcion = str(ev.get("text") or ev.get("shortText") or type_text or "")
+        tipo = _resolver_tipo_evento(type_text, descripcion)
 
-        # Origen: por defecto 'local'; ESPN keyEvents a menudo no trae `team`.
-        origen = "local"
+        team_obj = ev.get("team") if isinstance(ev.get("team"), dict) else {}
+        origen = _resolver_origen_evento(
+            texto=descripcion,
+            raw_team_id=team_obj.get("id"),
+            tipo=tipo,
+            equipo_lados=equipo_lados,
+            nombres_equipos=nombres_equipos,
+        )
 
         jugador = _extract_key_event_player(ev)
 
@@ -1331,7 +1512,7 @@ def _map_key_events(key_events: list[dict[str, Any]], partido_id: int) -> list[d
                 "nro_evento": idx,
                 "espn_event_key": espn_event_key,
                 "tipo": tipo,
-                "descripcion": str(descripcion or ""),
+                "descripcion": descripcion,
                 "minuto": minuto,
                 "origen": origen,
             }

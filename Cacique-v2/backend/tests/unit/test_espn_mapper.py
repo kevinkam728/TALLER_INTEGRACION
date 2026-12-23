@@ -566,6 +566,76 @@ class TestLiveEventsMapping:
         assert normalize_minute({"displayValue": "67'"}) == 67
         assert normalize_minute(None) is None
 
+    def test_map_events_variantes_de_tipo_y_lado_visitante(self):
+        raw_plays = {
+            "items": [
+                {
+                    "type": {"text": "Goal - Header"},
+                    "text": "Alysson (Aston Villa) Goal - Header at 9'",
+                    "clock": {"displayValue": "9'"},
+                    "team": {"id": "2"},
+                    "athletes": [{"displayName": "Alysson"}],
+                },
+                {
+                    "type": {"text": "Penalty - Scored"},
+                    "text": "Penalty - Scored",
+                    "clock": {"displayValue": "21'"},
+                    "team": {"id": "1"},
+                    "athletes": [{"displayName": "Cole Palmer"}],
+                },
+                {
+                    "type": {"text": "Second Yellow Card"},
+                    "text": "Second yellow card",
+                    "clock": {"displayValue": "34'"},
+                    "team": {"id": "2"},
+                },
+                {
+                    "type": {"text": "Kickoff"},
+                    "text": "Kickoff",
+                    "clock": {"displayValue": "0'"},
+                },
+            ]
+        }
+
+        eventos = map_events(
+            raw_plays,
+            100,
+            equipo_lados={"1": "local", "2": "visitante"},
+            nombres_equipos={"Chelsea": "local", "Aston Villa": "visitante"},
+        )
+
+        assert [ev["tipo"] for ev in eventos] == [
+            "gol",
+            "penal",
+            "doble_amarilla",
+            "inicio",
+        ]
+        assert eventos[0]["origen"] == "visitante"
+        assert eventos[0]["minuto"] == 9
+        assert eventos[1]["origen"] == "local"
+        assert eventos[2]["origen"] == "visitante"
+        assert eventos[3]["origen"] == "neutral"
+
+    def test_map_events_infiere_visitante_por_nombre_sin_team_id(self):
+        raw_plays = {
+            "items": [
+                {
+                    "type": {"text": "Goal - Header"},
+                    "text": "Alysson (Aston Villa) Goal - Header at 9'",
+                    "clock": {"displayValue": "9'"},
+                    "athletes": [{"displayName": "Alysson"}],
+                }
+            ]
+        }
+        eventos = map_events(
+            raw_plays,
+            100,
+            nombres_equipos={"Chelsea": "local", "Aston Villa": "visitante"},
+        )
+        assert eventos[0]["tipo"] == "gol"
+        assert eventos[0]["origen"] == "visitante"
+        assert eventos[0]["espn_event_key"] == "9_gol_visitante_alysson"
+
 
 class TestStatMappingCatalog:
     def test_claves_todas_en_minusculas_y_sin_typo(self):

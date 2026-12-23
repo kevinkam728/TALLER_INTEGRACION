@@ -379,12 +379,54 @@ def test_map_summary_key_events_sin_text_ni_team_y_con_participants():
     assert eventos[0]["tipo"] == "inicio"
     assert eventos[0]["minuto"] == 0
     assert eventos[0]["descripcion"] == "Kickoff"
-    assert eventos[0]["espn_event_key"] == "0_inicio_local_desconocido"
+    assert eventos[0]["origen"] == "neutral"
+    assert eventos[0]["espn_event_key"] == "0_inicio_neutral_desconocido"
 
     assert eventos[1]["tipo"] == "gol"
     assert eventos[1]["minuto"] == 45
     assert eventos[1]["descripcion"] == "Goal"
     assert "saka" in eventos[1]["espn_event_key"]
+
+
+def test_map_summary_key_events_clasifica_visitante_y_tipo_compuesto():
+    raw = {
+        "keyEvents": [
+            {
+                "type": {"text": "Goal - Header"},
+                "text": "Alysson (Aston Villa) Goal - Header at 9'",
+                "clock": {"value": 540.0, "displayValue": "9'"},
+                "athletes": [{"displayName": "Alysson"}],
+            },
+            {
+                "type": {"text": "Yellow Card"},
+                "text": "Yellow card for Palmer",
+                "team": {"id": "10"},
+                "clock": {"displayValue": "21'"},
+            },
+            {
+                "type": {"text": "Kickoff"},
+                "text": "Kickoff",
+                "clock": {"displayValue": "0'"},
+            },
+        ]
+    }
+    dto = ESPNSummaryDTO(**raw)
+    resultado = map_summary(
+        dto,
+        1,
+        {"10": 1, "20": 2},
+        equipo_lados={"10": "local", "20": "visitante"},
+        nombres_equipos={"Chelsea": "local", "Aston Villa": "visitante"},
+    )
+    eventos = resultado["eventos"]
+
+    assert eventos[0]["tipo"] == "gol"
+    assert eventos[0]["origen"] == "visitante"
+    assert eventos[0]["minuto"] == 9
+    assert eventos[1]["tipo"] == "tarjeta_amarilla"
+    assert eventos[1]["origen"] == "local"
+    assert eventos[2]["tipo"] == "inicio"
+    assert eventos[2]["origen"] == "neutral"
 
 
 def test_map_summary_fallback_a_plays_si_key_events_no_aporta():
